@@ -60,9 +60,17 @@ export function useNavigationSessions() {
   const [searchParams] = useSearchParams();
   const chatContext = useChatContext();
 
-  const [recentSessions, setRecentSessions] = useState<SessionListItem[]>([]);
+  const [allRecentSessions, setAllRecentSessions] = useState<SessionListItem[]>([]);
   const [isLoadingSessions, setIsLoadingSessions] = useState(true);
   const latestFetchIdRef = useRef(0);
+  const recentSessions = useMemo(
+    () => allRecentSessions.filter((s) => !s.archivedAt),
+    [allRecentSessions]
+  );
+  const archivedSessions = useMemo(
+    () => allRecentSessions.filter((s) => Boolean(s.archivedAt)),
+    [allRecentSessions]
+  );
   const recentSessionsByProject = useMemo(
     () => groupSessionsByProject(recentSessions),
     [recentSessions]
@@ -85,7 +93,7 @@ export function useNavigationSessions() {
     try {
       const sessions = await acpListRecentSessions(MAX_RECENT_SESSIONS);
       if (fetchId === latestFetchIdRef.current) {
-        setRecentSessions(sessions);
+        setAllRecentSessions(sessions);
       }
     } catch (error) {
       console.error('Failed to fetch sessions:', error);
@@ -98,16 +106,16 @@ export function useNavigationSessions() {
 
   useEffect(() => {
     if (!activeSessionId) return;
-    if (recentSessions.some((s) => s.id === activeSessionId)) return;
+    if (allRecentSessions.some((s) => s.id === activeSessionId)) return;
 
     acpGetSessionListItem(activeSessionId)
       .then((item) => {
-        setRecentSessions((prev) => prependUnique(prev, item));
+        setAllRecentSessions((prev) => prependUnique(prev, item));
       })
       .catch((error) => {
         console.error('Failed to fetch active session:', error);
       });
-  }, [activeSessionId, recentSessions]);
+  }, [activeSessionId, allRecentSessions]);
 
   useEffect(() => {
     let pollingTimeouts: ReturnType<typeof setTimeout>[] = [];
@@ -116,7 +124,7 @@ export function useNavigationSessions() {
     const handleSessionCreated = (event: Event) => {
       const { session } = (event as CustomEvent<{ session?: Session }>).detail || {};
       if (session) {
-        setRecentSessions((prev) => prependUnique(prev, sessionToListItem(session)));
+        setAllRecentSessions((prev) => prependUnique(prev, sessionToListItem(session)));
       }
 
       if (isPolling) return;
@@ -131,7 +139,7 @@ export function useNavigationSessions() {
         pollCount++;
         try {
           const listed = await acpListRecentSessions(MAX_RECENT_SESSIONS);
-          setRecentSessions((prev) => mergeWithEmptyLocals(prev, listed));
+          setAllRecentSessions((prev) => mergeWithEmptyLocals(prev, listed));
         } catch (error) {
           console.error('Failed to poll sessions:', error);
         }
@@ -160,7 +168,7 @@ export function useNavigationSessions() {
     const handleSessionDeleted = (event: Event) => {
       const { sessionId } = (event as CustomEvent<{ sessionId: string }>).detail;
 
-      setRecentSessions((prev) => prev.filter((session) => session.id !== sessionId));
+      setAllRecentSessions((prev) => prev.filter((session) => session.id !== sessionId));
 
       if (lastSessionIdRef.current === sessionId) {
         lastSessionIdRef.current = null;
@@ -169,7 +177,33 @@ export function useNavigationSessions() {
       acpListRecentSessions(MAX_RECENT_SESSIONS)
         .then((sessions) => {
           if (version !== fetchVersion) return;
-          setRecentSessions(sessions.filter((session) => session.id !== sessionId));
+          setAllRecentSessions(sessions.filter((session) => session.id !== sessionId));
+        })
+        .catch((error) => console.error('Failed to fetch sessions:', error));
+    };
+
+    const handleSessionArchived = (event: Event) => {
+      const { sessionId, archived } = (
+        event as CustomEvent<{ sessionId: string; archived: boolean }>
+      ).detail;
+
+      setAllRecentSessions((prev) =>
+        prev.map((session) =>
+          session.id === sessionId
+            ? { ...session, archivedAt: archived ? new Date().toISOString() : undefined }
+            : session
+        )
+      );
+
+      if (archived && lastSessionIdRef.current === sessionId) {
+        lastSessionIdRef.current = null;
+      }
+
+      const version = ++fetchVersion;
+      acpListRecentSessions(MAX_RECENT_SESSIONS)
+        .then((sessions) => {
+          if (version !== fetchVersion) return;
+          setAllRecentSessions(sessions);
         })
         .catch((error) => console.error('Failed to fetch sessions:', error));
     };
@@ -179,7 +213,7 @@ export function useNavigationSessions() {
         event as CustomEvent<{ sessionId: string; newName: string; userInitiated?: boolean }>
       ).detail;
 
-      setRecentSessions((prev) =>
+      setAllRecentSessions((prev) =>
         prev.map((session) =>
           session.id === sessionId
             ? { ...session, name: newName, ...(userInitiated && { user_set_name: true }) }
@@ -189,10 +223,12 @@ export function useNavigationSessions() {
     };
 
     window.addEventListener(AppEvents.SESSION_DELETED, handleSessionDeleted);
+    window.addEventListener(AppEvents.SESSION_ARCHIVED, handleSessionArchived);
     window.addEventListener(AppEvents.SESSION_RENAMED, handleSessionRenamed);
 
     return () => {
       window.removeEventListener(AppEvents.SESSION_DELETED, handleSessionDeleted);
+      window.removeEventListener(AppEvents.SESSION_ARCHIVED, handleSessionArchived);
       window.removeEventListener(AppEvents.SESSION_RENAMED, handleSessionRenamed);
     };
   }, []);
@@ -223,6 +259,7 @@ export function useNavigationSessions() {
 
   return {
     recentSessions,
+    archivedSessions,
     recentSessionsByProject,
     isLoadingSessions,
     activeSessionId,

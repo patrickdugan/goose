@@ -1,6 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useLocation } from 'react-router';
-import { AudioLines, ChevronDown, ChevronRight } from 'lucide-react';
+import {
+  Archive,
+  ArchiveRestore,
+  AudioLines,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  MoreHorizontal,
+  Pencil,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { motion } from 'framer-motion';
 import { useNavigationContext } from './NavigationContext';
 import { useConfig } from '../ConfigContext';
@@ -14,7 +26,13 @@ import {
 import { AppEvents } from '../../constants/events';
 import { InlineEditText } from '../common/InlineEditText';
 import { SessionIndicators } from '../SessionIndicators';
-import { acpRenameSession, type SessionListItem } from '../../acp/sessions';
+import {
+  acpArchiveSession,
+  acpDeleteSession,
+  acpRenameSession,
+  acpUnarchiveSession,
+  type SessionListItem,
+} from '../../acp/sessions';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/Tooltip';
 import { formatMessageTimestamp } from '../../utils/timeUtils';
 import { cn } from '../../utils';
@@ -28,10 +46,25 @@ interface SessionStatus {
   hasUnreadActivity: boolean;
 }
 
+interface ContextMenuState {
+  session: SessionListItem;
+  x: number;
+  y: number;
+  isStreaming: boolean;
+}
+
+const MENU_WIDTH_PX = 196;
+const MENU_HEIGHT_PX = 148;
+const VIEWPORT_PADDING_PX = 8;
+
 const i18n = defineMessages({
   chats: {
     id: 'navigationPanel.chats',
     defaultMessage: 'Chats',
+  },
+  archivedChats: {
+    id: 'navigationPanel.archivedChats',
+    defaultMessage: 'Archived ({count})',
   },
   noChats: {
     id: 'navigationPanel.noChats',
@@ -85,6 +118,38 @@ const i18n = defineMessages({
     id: 'liveVoice.returnToActive',
     defaultMessage: 'Return to active Live voice',
   },
+  chatActions: {
+    id: 'navigationPanel.chatActions',
+    defaultMessage: 'Chat actions',
+  },
+  renameChat: {
+    id: 'navigationPanel.renameChat',
+    defaultMessage: 'Rename',
+  },
+  archiveChat: {
+    id: 'navigationPanel.archiveChat',
+    defaultMessage: 'Archive',
+  },
+  unarchiveChat: {
+    id: 'navigationPanel.unarchiveChat',
+    defaultMessage: 'Unarchive',
+  },
+  deleteChat: {
+    id: 'navigationPanel.deleteChat',
+    defaultMessage: 'Delete',
+  },
+  confirmDeleteChat: {
+    id: 'navigationPanel.confirmDeleteChat',
+    defaultMessage: 'Confirm delete',
+  },
+  cancelDeleteChat: {
+    id: 'navigationPanel.cancelDeleteChat',
+    defaultMessage: 'Cancel',
+  },
+  streamingDisabledHint: {
+    id: 'navigationPanel.streamingDisabledHint',
+    defaultMessage: 'Wait for active response to finish',
+  },
 });
 
 const navItemClass = (active: boolean) =>
@@ -118,7 +183,10 @@ interface SessionRowProps {
   active: boolean;
   isLiveVoiceActive: boolean;
   status: SessionStatus | undefined;
+  forceEdit: boolean;
+  onForceEditHandled: () => void;
   onClick: () => void;
+  onOpenContextMenu: (session: SessionListItem, x: number, y: number, isStreaming: boolean) => void;
   onRenamed: () => void;
 }
 
@@ -174,15 +242,31 @@ const SessionRow: React.FC<SessionRowProps> = ({
   active,
   isLiveVoiceActive,
   status,
+  forceEdit,
+  onForceEditHandled,
   onClick,
+  onOpenContextMenu,
   onRenamed,
 }) => {
   const intl = useIntl();
   const [isEditing, setIsEditing] = useState(false);
+  const [inlineDraft, setInlineDraft] = useState(session.name);
+  const [isManualRename, setIsManualRename] = useState(false);
+  const [isSavingRename, setIsSavingRename] = useState(false);
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const isStreaming = status?.streamState === 'streaming';
   const hasError = status?.streamState === 'error';
   const hasUnread = status?.hasUnreadActivity ?? false;
+
+  useEffect(() => {
+    if (forceEdit && !isStreaming) {
+      setInlineDraft(session.name);
+      setIsManualRename(true);
+      setIsEditing(true);
+      setTooltipOpen(false);
+      onForceEditHandled();
+    }
+  }, [forceEdit, isStreaming, session.name, onForceEditHandled]);
 
   const statusLabel = isStreaming
     ? intl.formatMessage(i18n.statusStreaming)
@@ -192,36 +276,110 @@ const SessionRow: React.FC<SessionRowProps> = ({
         ? intl.formatMessage(i18n.statusUnread)
         : intl.formatMessage(i18n.statusIdle);
 
+  const commitManualRename = useCallback(async () => {
+    if (isSavingRename) return;
+    const trimmed = inlineDraft.trim();
+    if (!trimmed || trimmed === session.name) {
+      setIsManualRename(false);
+      setIsEditing(false);
+      return;
+    }
+    setIsSavingRename(true);
+    try {
+      await acpRenameSession(session.id, trimmed);
+      window.dispatchEvent(
+        new CustomEvent(AppEvents.SESSION_RENAMED, {
+          detail: { sessionId: session.id, newName: trimmed, userInitiated: true },
+        })
+      );
+      onRenamed();
+    } catch (error) {
+      console.error('Failed to rename session:', error);
+    } finally {
+      setIsSavingRename(false);
+      setIsManualRename(false);
+      setIsEditing(false);
+    }
+  }, [inlineDraft, isSavingRename, onRenamed, session.id, session.name]);
+
+  const handleContextMenu = (event: React.MouseEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    event.stopPropagation();
+    setTooltipOpen(false);
+    onOpenContextMenu(session, event.clientX, event.clientY, isStreaming);
+  };
+
   return (
     <Tooltip open={tooltipOpen && !isEditing} onOpenChange={setTooltipOpen} delayDuration={400}>
       <TooltipTrigger asChild>
         <div
           onClick={() => !isEditing && onClick()}
+          onContextMenu={handleContextMenu}
           className={cn(
-            'flex items-center gap-2 px-3 py-1.5 rounded-full cursor-pointer text-sm',
+            'group flex items-center gap-1.5 px-3 py-1.5 rounded-full cursor-pointer text-sm',
             'hover:bg-background-tertiary/60 transition-colors',
             active && 'bg-background-tertiary'
           )}
         >
-          <InlineEditText
-            value={session.name}
-            onSave={async (newName) => {
-              await acpRenameSession(session.id, newName);
-              window.dispatchEvent(
-                new CustomEvent(AppEvents.SESSION_RENAMED, {
-                  detail: { sessionId: session.id, newName, userInitiated: true },
-                })
-              );
-              onRenamed();
-            }}
-            placeholder={intl.formatMessage(i18n.untitledSession)}
-            disabled={isStreaming}
-            singleClickEdit={false}
-            className="truncate text-text-primary flex-1 !px-0 !py-0 hover:bg-transparent"
-            editClassName="!text-sm"
-            onEditStart={() => setIsEditing(true)}
-            onEditEnd={() => setIsEditing(false)}
-          />
+          {isManualRename ? (
+            <input
+              type="text"
+              autoFocus
+              disabled={isSavingRename}
+              value={inlineDraft}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => setInlineDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  void commitManualRename();
+                } else if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setIsManualRename(false);
+                  setIsEditing(false);
+                }
+              }}
+              onBlur={() => void commitManualRename()}
+              aria-label={intl.formatMessage(i18n.renameChat)}
+              className="flex-1 min-w-0 bg-background-primary border border-border-secondary rounded px-1.5 py-0.5 text-sm text-text-primary outline-none"
+            />
+          ) : (
+            <InlineEditText
+              value={session.name}
+              onSave={async (newName) => {
+                await acpRenameSession(session.id, newName);
+                window.dispatchEvent(
+                  new CustomEvent(AppEvents.SESSION_RENAMED, {
+                    detail: { sessionId: session.id, newName, userInitiated: true },
+                  })
+                );
+                onRenamed();
+              }}
+              placeholder={intl.formatMessage(i18n.untitledSession)}
+              disabled={isStreaming}
+              singleClickEdit={false}
+              className="truncate text-text-primary flex-1 !px-0 !py-0 hover:bg-transparent"
+              editClassName="!text-sm"
+              onEditStart={() => setIsEditing(true)}
+              onEditEnd={() => setIsEditing(false)}
+            />
+          )}
+          {!isEditing && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                const rect = e.currentTarget.getBoundingClientRect();
+                setTooltipOpen(false);
+                onOpenContextMenu(session, rect.right, rect.bottom + 4, isStreaming);
+              }}
+              className="opacity-0 group-hover:opacity-100 focus:opacity-100 p-0.5 rounded hover:bg-background-primary text-text-secondary hover:text-text-primary transition-opacity flex-shrink-0"
+              aria-label={intl.formatMessage(i18n.chatActions)}
+              title={intl.formatMessage(i18n.chatActions)}
+            >
+              <MoreHorizontal className="w-3.5 h-3.5" />
+            </button>
+          )}
           {isLiveVoiceActive && (
             <AudioLines
               className="w-3.5 h-3.5 flex-shrink-0 text-blue-500"
@@ -235,6 +393,172 @@ const SessionRow: React.FC<SessionRowProps> = ({
         <SessionTooltipContent session={session} statusLabel={statusLabel} />
       </TooltipContent>
     </Tooltip>
+  );
+};
+
+interface ChatContextMenuProps {
+  menu: ContextMenuState;
+  onClose: () => void;
+  onRename: (session: SessionListItem) => void;
+  onToggleArchive: (session: SessionListItem) => Promise<void>;
+  onDelete: (session: SessionListItem) => Promise<void>;
+}
+
+const ChatContextMenu: React.FC<ChatContextMenuProps> = ({
+  menu,
+  onClose,
+  onRename,
+  onToggleArchive,
+  onDelete,
+}) => {
+  const intl = useIntl();
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const isArchived = Boolean(menu.session.archivedAt);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+    setBusy(false);
+  }, [menu.session.id, menu.x, menu.y]);
+
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(event.target as Node)) {
+        onClose();
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        onClose();
+      }
+    };
+    const handleDismiss = () => onClose();
+
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('blur', handleDismiss);
+    window.addEventListener('scroll', handleDismiss, true);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('blur', handleDismiss);
+      window.removeEventListener('scroll', handleDismiss, true);
+    };
+  }, [onClose]);
+
+  const clampedX = Math.max(
+    VIEWPORT_PADDING_PX,
+    Math.min(menu.x, window.innerWidth - MENU_WIDTH_PX - VIEWPORT_PADDING_PX)
+  );
+  const clampedY = Math.max(
+    VIEWPORT_PADDING_PX,
+    Math.min(menu.y, window.innerHeight - MENU_HEIGHT_PX - VIEWPORT_PADDING_PX)
+  );
+
+  const disabledReason = menu.isStreaming
+    ? intl.formatMessage(i18n.streamingDisabledHint)
+    : undefined;
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      role="menu"
+      aria-label={intl.formatMessage(i18n.chatActions)}
+      style={{ top: clampedY, left: clampedX, width: MENU_WIDTH_PX }}
+      onContextMenu={(e) => e.preventDefault()}
+      className="fixed z-50 rounded-lg border border-border-secondary bg-background-primary p-1 shadow-lg text-xs text-text-primary"
+    >
+      <button
+        type="button"
+        role="menuitem"
+        disabled={menu.isStreaming || busy}
+        title={disabledReason}
+        onClick={() => {
+          onClose();
+          onRename(menu.session);
+        }}
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-background-tertiary disabled:opacity-45 disabled:pointer-events-none transition-colors"
+      >
+        <Pencil className="h-3.5 w-3.5 text-text-secondary" />
+        <span>{intl.formatMessage(i18n.renameChat)}</span>
+      </button>
+
+      <button
+        type="button"
+        role="menuitem"
+        disabled={menu.isStreaming || busy}
+        title={disabledReason}
+        onClick={async () => {
+          setBusy(true);
+          try {
+            await onToggleArchive(menu.session);
+            onClose();
+          } finally {
+            setBusy(false);
+          }
+        }}
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left hover:bg-background-tertiary disabled:opacity-45 disabled:pointer-events-none transition-colors"
+      >
+        {isArchived ? (
+          <ArchiveRestore className="h-3.5 w-3.5 text-text-secondary" />
+        ) : (
+          <Archive className="h-3.5 w-3.5 text-text-secondary" />
+        )}
+        <span>
+          {intl.formatMessage(isArchived ? i18n.unarchiveChat : i18n.archiveChat)}
+        </span>
+      </button>
+
+      <div className="my-1 border-t border-border-subtle" />
+
+      {confirmDelete ? (
+        <div className="flex items-center gap-1 px-1 py-0.5">
+          <button
+            type="button"
+            role="menuitem"
+            disabled={menu.isStreaming || busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                await onDelete(menu.session);
+                onClose();
+              } finally {
+                setBusy(false);
+              }
+            }}
+            className="flex flex-1 items-center justify-center gap-1 rounded-md bg-red-500/15 px-2 py-1.5 font-medium text-red-500 hover:bg-red-500/25 disabled:opacity-45 transition-colors"
+          >
+            <Check className="h-3.5 w-3.5" />
+            <span>{intl.formatMessage(i18n.confirmDeleteChat)}</span>
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            disabled={busy}
+            onClick={() => setConfirmDelete(false)}
+            aria-label={intl.formatMessage(i18n.cancelDeleteChat)}
+            title={intl.formatMessage(i18n.cancelDeleteChat)}
+            className="rounded-md p-1.5 text-text-secondary hover:bg-background-tertiary hover:text-text-primary transition-colors"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          role="menuitem"
+          disabled={menu.isStreaming || busy}
+          title={disabledReason}
+          onClick={() => setConfirmDelete(true)}
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-red-500 hover:bg-red-500/15 disabled:opacity-45 disabled:pointer-events-none transition-colors"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          <span>{intl.formatMessage(i18n.deleteChat)}</span>
+        </button>
+      )}
+    </div>,
+    document.body
   );
 };
 
@@ -259,6 +583,7 @@ export const Navigation: React.FC<{
 
   const {
     recentSessions,
+    archivedSessions,
     recentSessionsByProject,
     isLoadingSessions,
     activeSessionId,
@@ -268,6 +593,9 @@ export const Navigation: React.FC<{
   } = useNavigationSessions();
 
   const [sessionStatuses, setSessionStatuses] = useState<Map<string, SessionStatus>>(new Map());
+  const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
+  const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+  const [isArchivedExpanded, setIsArchivedExpanded] = useState(false);
 
   useEffect(() => {
     const handleStatusUpdate = (event: Event) => {
@@ -322,6 +650,56 @@ export const Navigation: React.FC<{
       }
       return next;
     });
+  }, []);
+
+  const handleOpenContextMenu = useCallback(
+    (session: SessionListItem, x: number, y: number, isStreaming: boolean) => {
+      setContextMenu({ session, x, y, isStreaming });
+    },
+    []
+  );
+
+  const handleCloseContextMenu = useCallback(() => {
+    setContextMenu(null);
+  }, []);
+
+  const handleToggleArchive = useCallback(
+    async (session: SessionListItem) => {
+      const willArchive = !session.archivedAt;
+      if (willArchive) {
+        await acpArchiveSession(session.id);
+      } else {
+        await acpUnarchiveSession(session.id);
+      }
+      window.dispatchEvent(
+        new CustomEvent(AppEvents.SESSION_ARCHIVED, {
+          detail: { sessionId: session.id, archived: willArchive },
+        })
+      );
+      if (willArchive && session.id === activeSessionId) {
+        handleNavClick('/');
+      }
+    },
+    [activeSessionId, handleNavClick]
+  );
+
+  const handleDeleteSession = useCallback(
+    async (session: SessionListItem) => {
+      await acpDeleteSession(session.id);
+      window.dispatchEvent(
+        new CustomEvent(AppEvents.SESSION_DELETED, {
+          detail: { sessionId: session.id },
+        })
+      );
+      if (session.id === activeSessionId) {
+        handleNavClick('/');
+      }
+    },
+    [activeSessionId, handleNavClick]
+  );
+
+  const clearForceEdit = useCallback(() => {
+    setRenamingSessionId(null);
   }, []);
 
   if (!isNavExpanded) return null;
@@ -393,10 +771,13 @@ export const Navigation: React.FC<{
                           active={session.id === activeSessionId}
                           isLiveVoiceActive={session.id === activeLiveVoiceSessionId}
                           status={sessionStatuses.get(session.id)}
+                          forceEdit={renamingSessionId === session.id}
+                          onForceEditHandled={clearForceEdit}
                           onClick={() => {
                             clearUnread(session.id);
                             handleSessionClick(session.id);
                           }}
+                          onOpenContextMenu={handleOpenContextMenu}
                           onRenamed={fetchSessions}
                         />
                       ))}
@@ -411,13 +792,54 @@ export const Navigation: React.FC<{
                   active={session.id === activeSessionId}
                   isLiveVoiceActive={session.id === activeLiveVoiceSessionId}
                   status={sessionStatuses.get(session.id)}
+                  forceEdit={renamingSessionId === session.id}
+                  onForceEditHandled={clearForceEdit}
                   onClick={() => {
                     clearUnread(session.id);
                     handleSessionClick(session.id);
                   }}
+                  onOpenContextMenu={handleOpenContextMenu}
                   onRenamed={fetchSessions}
                 />
               ))
+            )}
+
+            {archivedSessions.length > 0 && (
+              <div className="mt-2 pt-1 border-t border-border-subtle/60">
+                <button
+                  type="button"
+                  onClick={() => setIsArchivedExpanded((v) => !v)}
+                  aria-expanded={isArchivedExpanded}
+                  className="flex items-center gap-1 w-full px-3 py-1 text-[10px] uppercase tracking-wider text-text-tertiary hover:text-text-secondary transition-colors"
+                >
+                  {isArchivedExpanded ? (
+                    <ChevronDown className="w-3 h-3 flex-shrink-0" />
+                  ) : (
+                    <ChevronRight className="w-3 h-3 flex-shrink-0" />
+                  )}
+                  <span className="truncate">
+                    {intl.formatMessage(i18n.archivedChats, { count: archivedSessions.length })}
+                  </span>
+                </button>
+                {isArchivedExpanded &&
+                  archivedSessions.map((session) => (
+                    <SessionRow
+                      key={session.id}
+                      session={session}
+                      active={session.id === activeSessionId}
+                      isLiveVoiceActive={session.id === activeLiveVoiceSessionId}
+                      status={sessionStatuses.get(session.id)}
+                      forceEdit={renamingSessionId === session.id}
+                      onForceEditHandled={clearForceEdit}
+                      onClick={() => {
+                        clearUnread(session.id);
+                        handleSessionClick(session.id);
+                      }}
+                      onOpenContextMenu={handleOpenContextMenu}
+                      onRenamed={fetchSessions}
+                    />
+                  ))}
+              </div>
             )}
           </div>
         )}
@@ -430,6 +852,16 @@ export const Navigation: React.FC<{
           onClick={() => handleNavClick(SETTINGS_NAV_ITEM.path)}
         />
       </div>
+
+      {contextMenu && (
+        <ChatContextMenu
+          menu={contextMenu}
+          onClose={handleCloseContextMenu}
+          onRename={(session) => setRenamingSessionId(session.id)}
+          onToggleArchive={handleToggleArchive}
+          onDelete={handleDeleteSession}
+        />
+      )}
     </motion.div>
   );
 };
