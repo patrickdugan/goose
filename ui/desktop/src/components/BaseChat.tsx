@@ -32,6 +32,7 @@ import { useAutoSubmit } from '../hooks/useAutoSubmit';
 import { Goose } from './icons';
 import EnvironmentBadge from './GooseSidebar/EnvironmentBadge';
 import SessionActionsHeader from './SessionActionsHeader';
+import { GoalStatusBar } from './GoalStatusBar';
 import { isAcpRecovering, subscribeToAcpRecovery } from '../acp/acpConnection';
 import type { LiveVoiceAvailabilityResponse_unstable } from '@aaif/goose-acp-client';
 import { acpGetLiveVoiceAvailability } from '../acp/liveVoice';
@@ -475,6 +476,28 @@ export default function BaseChat({
           </div>
 
           <SessionActionsHeader session={session} onSessionChange={updateSession} />
+          <GoalStatusBar
+            sessionId={sessionId}
+            isStreaming={chatState !== ChatState.Idle}
+            onStop={stopStreaming}
+            onResumeGoal={(prompt) => {
+              void appendToChat(prompt);
+            }}
+            latestUserText={(() => {
+              for (let i = messages.length - 1; i >= 0; i--) {
+                const m = messages[i];
+                if (m.role === 'user') {
+                  const txt = m.content
+                    .filter((c): c is { type: 'text'; text: string } => c.type === 'text')
+                    .map((c) => c.text)
+                    .join('\n')
+                    .trim();
+                  if (txt) return txt;
+                }
+              }
+              return undefined;
+            })()}
+          />
 
           <ScrollArea
             ref={scrollRef}

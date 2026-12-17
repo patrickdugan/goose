@@ -19,6 +19,45 @@ impl GooseAcpAgent {
                 });
             }
 
+            if method == goals::METHOD_GOALS_LIST {
+                let result = self.on_goals_list().await?;
+                return serde_json::to_value(&result).map_err(|e| {
+                    agent_client_protocol::Error::internal_error().data(e.to_string())
+                });
+            }
+
+            if method == goals::METHOD_GOALS_GET {
+                let req: goals::GoalsGetRequest = serde_json::from_value(params).map_err(|e| {
+                    agent_client_protocol::Error::invalid_params().data(e.to_string())
+                })?;
+                let result = self.on_goals_get(req).await?;
+                return serde_json::to_value(&result).map_err(|e| {
+                    agent_client_protocol::Error::internal_error().data(e.to_string())
+                });
+            }
+
+            if method == goals::METHOD_GOALS_UPSERT {
+                let req: goals::GoalsUpsertRequest =
+                    serde_json::from_value(params).map_err(|e| {
+                        agent_client_protocol::Error::invalid_params().data(e.to_string())
+                    })?;
+                let result = self.on_goals_upsert(req).await?;
+                return serde_json::to_value(&result).map_err(|e| {
+                    agent_client_protocol::Error::internal_error().data(e.to_string())
+                });
+            }
+
+            if method == goals::METHOD_GOALS_ACTION {
+                let req: goals::GoalsActionRequest =
+                    serde_json::from_value(params).map_err(|e| {
+                        agent_client_protocol::Error::invalid_params().data(e.to_string())
+                    })?;
+                let result = self.on_goals_action(req).await?;
+                return serde_json::to_value(&result).map_err(|e| {
+                    agent_client_protocol::Error::internal_error().data(e.to_string())
+                });
+            }
+
             self.handle_custom_request(cx, method, params).await
         }
         .await;

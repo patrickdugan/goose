@@ -98,10 +98,70 @@ impl TodoState {
     }
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub const DEFAULT_GOAL_MAX_RECOVERY_ATTEMPTS: u32 = 3;
+
+fn default_max_recovery_attempts() -> u32 {
+    DEFAULT_GOAL_MAX_RECOVERY_ATTEMPTS
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct GoalBlocker {
+    /// Classification such as `"transient_error"`, `"empty_response"`,
+    /// `"tool_failure_loop"`, `"self_declared"`, `"auth_or_billing"`, or
+    /// `"time_budget_expired"`.
+    pub kind: String,
+    pub summary: String,
+    pub detected_at_ms: i64,
+    #[serde(default)]
+    pub recovery_attempts: u32,
+    #[serde(default)]
+    pub needs_user_input: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct GoalState {
     pub goal: Option<String>,
     pub grind: Option<String>,
+    #[serde(default)]
+    pub paused: bool,
+    /// Accumulated active milliseconds prior to the current active run.
+    #[serde(default)]
+    pub elapsed_ms: u64,
+    /// Epoch milliseconds when the current active timer started (`None` when paused/cleared).
+    #[serde(default)]
+    pub started_at_ms: Option<i64>,
+    /// Optional total time budget in minutes (`None` = unlimited).
+    #[serde(default)]
+    pub budget_minutes: Option<u64>,
+    #[serde(default)]
+    pub timer_expired: bool,
+    #[serde(default)]
+    pub recovery_attempts: u32,
+    #[serde(default = "default_max_recovery_attempts")]
+    pub max_recovery_attempts: u32,
+    #[serde(default)]
+    pub blocker: Option<GoalBlocker>,
+    #[serde(default)]
+    pub updated_at_ms: Option<i64>,
+}
+
+impl Default for GoalState {
+    fn default() -> Self {
+        Self {
+            goal: None,
+            grind: None,
+            paused: false,
+            elapsed_ms: 0,
+            started_at_ms: None,
+            budget_minutes: None,
+            timer_expired: false,
+            recovery_attempts: 0,
+            max_recovery_attempts: DEFAULT_GOAL_MAX_RECOVERY_ATTEMPTS,
+            blocker: None,
+            updated_at_ms: None,
+        }
+    }
 }
 
 impl ExtensionState for GoalState {
@@ -112,6 +172,157 @@ impl ExtensionState for GoalState {
 impl GoalState {
     pub fn of(session: &Session) -> Self {
         Self::from_extension_data(&session.extension_data).unwrap_or_default()
+    }
+
+    pub fn now_ms() -> i64 {
+        chrono::Utc::now().timestamp_millis()
+    }
+
+    pub fn is_active(&self) -> bool {
+        self.goal.is_some() || self.grind.is_some()
+    }
+
+    pub fn active_text(&self) -> Option<&str> {
+        self.goal.as_deref().or(self.grind.as_deref())
+    }
+
+    pub fn mode(&self) -> &'static str {
+        if self.grind.is_some() && self.goal.is_none() {
+            "grind"
+        } else {
+            "goal"
+        }
+    }
+
+    pub fn effective_elapsed_ms(&self, now_ms: i64) -> u64 {
+        if self.paused {
+            return self.elapsed_ms;
+        }
+        let delta = self
+            .started_at_ms
+            .map(|start| (now_ms - start).max(0) as u64)
+            .unwrap_or(0);
+        self.elapsed_ms.saturating_add(delta)
+    }
+
+    pub fn remaining_ms(&self, now_ms: i64) -> Option<u64> {
+        let budget_ms = self.budget_minutes?.saturating_mul(60_000);
+        Some(budget_ms.saturating_sub(self.effective_elapsed_ms(now_ms)))
+    }
+
+    pub fn is_budget_exceeded(&self, now_ms: i64) -> bool {
+        let Some(budget_min) = self.budget_minutes else {
+            return false;
+        };
+        let budget_ms = budget_min.saturating_mul(60_000);
+        self.effective_elapsed_ms(now_ms) >= budget_ms
+    }
+
+    pub fn start_with(&mut self, is_grind: bool, text: String, now_ms: i64) {
+        let unchanged = if is_grind {
+            self.grind.as_deref() == Some(text.as_str())
+        } else {
+            self.goal.as_deref() == Some(text.as_str())
+        };
+        if is_grind {
+            self.grind = Some(text);
+        } else {
+            self.goal = Some(text);
+        }
+        if !unchanged {
+            self.elapsed_ms = 0;
+        }
+        self.paused = false;
+        self.started_at_ms = Some(now_ms);
+        self.timer_expired = false;
+        self.recovery_attempts = 0;
+        self.blocker = None;
+        if self.max_recovery_attempts == 0 {
+            self.max_recovery_attempts = DEFAULT_GOAL_MAX_RECOVERY_ATTEMPTS;
+        }
+        self.updated_at_ms = Some(now_ms);
+    }
+
+    pub fn pause(&mut self, now_ms: i64) {
+        self.elapsed_ms = self.effective_elapsed_ms(now_ms);
+        self.paused = true;
+        self.started_at_ms = None;
+        self.updated_at_ms = Some(now_ms);
+    }
+
+    pub fn resume(&mut self, now_ms: i64, extend_if_expired_minutes: Option<u64>) {
+        if self.timer_expired {
+            if let Some(budget) = self.budget_minutes {
+                let extra = extend_if_expired_minutes.unwrap_or(60);
+                self.budget_minutes = Some(budget.saturating_add(extra));
+            }
+            self.timer_expired = false;
+        }
+        self.paused = false;
+        self.started_at_ms = Some(now_ms);
+        self.recovery_attempts = 0;
+        self.blocker = None;
+        self.updated_at_ms = Some(now_ms);
+    }
+
+    pub fn set_budget_minutes(&mut self, budget_minutes: Option<u64>, now_ms: i64) {
+        self.budget_minutes = budget_minutes;
+        self.timer_expired = self.is_budget_exceeded(now_ms);
+        self.updated_at_ms = Some(now_ms);
+    }
+
+    pub fn record_blocker(
+        &mut self,
+        kind: impl Into<String>,
+        summary: impl Into<String>,
+        needs_user_input: bool,
+        now_ms: i64,
+    ) {
+        self.blocker = Some(GoalBlocker {
+            kind: kind.into(),
+            summary: summary.into(),
+            detected_at_ms: now_ms,
+            recovery_attempts: self.recovery_attempts,
+            needs_user_input,
+        });
+        if needs_user_input {
+            self.pause(now_ms);
+        } else {
+            self.updated_at_ms = Some(now_ms);
+        }
+    }
+
+    pub fn clear_blocker(&mut self, now_ms: i64) {
+        self.blocker = None;
+        self.recovery_attempts = 0;
+        self.updated_at_ms = Some(now_ms);
+    }
+
+    pub fn clear_all(&mut self, now_ms: i64) {
+        *self = Self {
+            updated_at_ms: Some(now_ms),
+            ..Self::default()
+        };
+    }
+
+    pub fn parse_duration_minutes(spec: &str) -> Option<Option<u64>> {
+        let lower = spec.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        if matches!(lower.as_str(), "off" | "none" | "clear" | "unlimited" | "0") {
+            return Some(None);
+        }
+        if let Some(hours) = lower.strip_suffix('h') {
+            let n = hours.trim().parse::<u64>().ok()?;
+            return (n > 0).then_some(Some(n.saturating_mul(60)));
+        }
+        if let Some(mins) = lower.strip_suffix('m') {
+            let n = mins.trim().parse::<u64>().ok()?;
+            return (n > 0).then_some(Some(n));
+        }
+        let n = lower.parse::<u64>().ok()?;
+        (n > 0).then_some(Some(n))
     }
 }
 
