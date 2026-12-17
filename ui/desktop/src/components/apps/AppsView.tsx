@@ -9,6 +9,7 @@ import { formatAppName } from '../../utils/conversionUtils';
 import { errorMessage } from '../../utils/conversionUtils';
 import { isRetiredGooseChatApp } from '../../utils/retiredApps';
 import { defineMessages, useIntl } from '../../i18n';
+import { LocalRuntimePanel } from '../LocalRuntimePanel';
 
 const i18n = defineMessages({
   errorLoading: {
@@ -305,6 +306,14 @@ export default function AppsView() {
         </div>
 
         <div className="flex-1 overflow-y-auto px-8 pb-8">
+          <div className="mb-6">
+            <LocalRuntimePanel
+              mode="apps"
+              onAppRegistered={() => {
+                void refreshAppsExtensionList(sessionId ?? undefined);
+              }}
+            />
+          </div>
           {error && apps.length > 0 && (
             <div className="mb-4">
               <p className="text-text-danger text-sm">

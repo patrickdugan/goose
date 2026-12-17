@@ -113,6 +113,7 @@ mod fork_session;
 mod list_sessions;
 mod live_voice;
 mod load_session;
+mod local_discovery;
 mod local_inference;
 pub use crate::live_voice::LiveVoiceService;
 mod manage_sessions;
