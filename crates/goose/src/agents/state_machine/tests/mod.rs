@@ -344,3 +344,41 @@ async fn slash_commands_yield_or_fall_through_to_inference() -> Result<()> {
 
     Ok(())
 }
+
+#[tokio::test]
+async fn goal_pause_timer_blocker_and_unblock_lifecycle() -> Result<()> {
+    let (pipeline, api) = test_pipeline().await?;
+    api.on("Start working toward this goal now")
+        .reply("BLOCKED: waiting for refreshed token");
+    api.on("Blocker cleared").reply("completed step");
+    api.on("fully met").reply("goal is met");
+
+    let blocked = pipeline.run(["/goal finish release"]).await?;
+    assert!(blocked.conversation().messages().iter().any(|m| {
+        m.content.iter().any(|c| {
+            matches!(
+                c,
+                crate::conversation::message::MessageContent::SystemNotification(n)
+                    if n.msg.contains("Goal paused [self_declared]")
+            )
+        })
+    }));
+    let state = crate::session::GoalState::of(&pipeline.session().await?);
+    assert_eq!(state.goal.as_deref(), Some("finish release"));
+    assert!(state.paused);
+    assert_eq!(
+        state.blocker.as_ref().map(|b| b.kind.as_str()),
+        Some("self_declared")
+    );
+
+    let timed = pipeline.run(["/goal timer 45m"]).await?;
+    timed.assert_message(-1, Agent, "45 minutes");
+    let state = crate::session::GoalState::of(&pipeline.session().await?);
+    assert_eq!(state.budget_minutes, Some(45));
+
+    let unblocked = pipeline.run(["/goal unblock token refreshed"]).await?;
+    unblocked.assert_message(-1, Agent, "goal is met");
+    assert!(pipeline.get_goal().await.is_none());
+
+    Ok(())
+}

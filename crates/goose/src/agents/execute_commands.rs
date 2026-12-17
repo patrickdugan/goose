@@ -41,12 +41,12 @@ static COMMANDS: &[CommandDef] = &[
     },
     CommandDef {
         name: "goal",
-        description: "Set a goal the agent must satisfy before finishing, or clear with /goal off",
+        description: "Set or manage a persistent goal (/goal <text>, pause, resume, timer <dur>, unblock [hint], off)",
     },
     CommandDef {
         name: "grind",
         description:
-            "Set a goal the agent pursues relentlessly until max_turns, or clear with /grind off",
+            "Set or manage a grind goal (/grind <text>, pause, resume, timer <dur>, unblock [hint], off)",
     },
     CommandDef {
         name: "status",
@@ -92,20 +92,26 @@ pub fn context_management_unsupported_message(command: &str, provider: &str) -> 
     )
 }
 
-fn is_clear_goal_param(params_str: &str) -> bool {
-    matches!(params_str, "off" | "clear" | "none")
+fn is_non_turn_goal_param(params_str: &str) -> bool {
+    let trimmed = params_str.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let first = trimmed.split_whitespace().next().unwrap_or("");
+    matches!(
+        first.to_ascii_lowercase().as_str(),
+        "off" | "clear" | "none" | "pause" | "timer" | "budget" | "status"
+    )
 }
 
 /// Whether a slash command should kick off an agent turn instead of just
 /// returning a confirmation. Setting a `/goal` or `/grind` (with a description,
-/// not the query or `off` forms) makes the agent start pursuing it immediately.
+/// `resume`, or `unblock`) makes the agent start or resume pursuing it immediately.
 pub fn command_starts_turn(message_text: &str) -> bool {
     let Some(parsed) = parse_slash_command(message_text) else {
         return false;
     };
-    matches!(parsed.command, "goal" | "grind")
-        && !parsed.params_str.is_empty()
-        && !is_clear_goal_param(parsed.params_str)
+    matches!(parsed.command, "goal" | "grind") && !is_non_turn_goal_param(parsed.params_str)
 }
 
 impl Agent {}
@@ -137,14 +143,20 @@ mod tests {
     fn command_starts_turn_only_for_goal_and_grind_with_description() {
         assert!(command_starts_turn("/goal make all tests pass"));
         assert!(command_starts_turn("/grind keep refactoring"));
+        assert!(command_starts_turn("/goal resume"));
+        assert!(command_starts_turn("/goal unblock try smaller patch"));
 
-        // Query and clear forms must not start a turn.
+        // Query, pause, timer, and clear forms must not start a turn.
         assert!(!command_starts_turn("/goal"));
         assert!(!command_starts_turn("/goal off"));
         assert!(!command_starts_turn("/goal clear"));
         assert!(!command_starts_turn("/goal none"));
+        assert!(!command_starts_turn("/goal pause"));
+        assert!(!command_starts_turn("/goal timer 60m"));
+        assert!(!command_starts_turn("/goal status"));
         assert!(!command_starts_turn("/grind"));
         assert!(!command_starts_turn("/grind off"));
+        assert!(!command_starts_turn("/grind pause"));
 
         // Other commands and plain prompts never start a turn here.
         assert!(!command_starts_turn("/compact"));
