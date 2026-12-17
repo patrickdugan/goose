@@ -19,6 +19,7 @@ import { ModelSettingsPanel } from './ModelSettingsPanel';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '../../ui/dialog';
 import HuggingFaceSignInPrompt from '../auth/HuggingFaceSignInPrompt';
 import { acpSaveDefaults } from '../../../acp/providers';
+import { LocalRuntimePanel } from '../../LocalRuntimePanel';
 
 const i18n = defineMessages({
   title: {
@@ -375,6 +376,17 @@ export const LocalInferenceSettings = () => {
           {intl.formatMessage(i18n.description)}
         </p>
       </div>
+
+      <LocalRuntimePanel
+        mode="runtime"
+        onServerRegistered={async () => {
+          try {
+            await refreshCurrentModelAndProvider();
+          } catch (error) {
+            console.warn('Server registered; model context refresh deferred:', error);
+          }
+        }}
+      />
 
       <HuggingFaceSignInPrompt description={intl.formatMessage(i18n.huggingFaceSignInNote)} />
 

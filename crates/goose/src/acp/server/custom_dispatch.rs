@@ -58,6 +58,42 @@ impl GooseAcpAgent {
                 });
             }
 
+            if method == local_discovery::METHOD_LOCAL_RUNTIME_DISCOVER {
+                let req: local_discovery::LocalRuntimeDiscoverRequest = if params.is_null() {
+                    Default::default()
+                } else {
+                    serde_json::from_value(params).map_err(|e| {
+                        agent_client_protocol::Error::invalid_params().data(e.to_string())
+                    })?
+                };
+                let result = self.on_local_runtime_discover(req).await?;
+                return serde_json::to_value(&result).map_err(|e| {
+                    agent_client_protocol::Error::internal_error().data(e.to_string())
+                });
+            }
+
+            if method == local_discovery::METHOD_LOCAL_RUNTIME_REGISTER_SERVER {
+                let req: local_discovery::RegisterLocalServerRequest =
+                    serde_json::from_value(params).map_err(|e| {
+                        agent_client_protocol::Error::invalid_params().data(e.to_string())
+                    })?;
+                let result = self.on_local_runtime_register_server(req).await?;
+                return serde_json::to_value(&result).map_err(|e| {
+                    agent_client_protocol::Error::internal_error().data(e.to_string())
+                });
+            }
+
+            if method == local_discovery::METHOD_LOCAL_RUNTIME_REGISTER_APP {
+                let req: local_discovery::RegisterLocalAppRequest = serde_json::from_value(params)
+                    .map_err(|e| {
+                        agent_client_protocol::Error::invalid_params().data(e.to_string())
+                    })?;
+                let result = self.on_local_runtime_register_app(req).await?;
+                return serde_json::to_value(&result).map_err(|e| {
+                    agent_client_protocol::Error::internal_error().data(e.to_string())
+                });
+            }
+
             self.handle_custom_request(cx, method, params).await
         }
         .await;
